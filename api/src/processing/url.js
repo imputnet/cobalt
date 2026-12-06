@@ -111,6 +111,12 @@ function aliasURL(url) {
                 url = new URL(`https://www.reddit.com/video/${parts[1]}`);
             }
             break;
+
+        case "tt":
+            if (url.hostname === 'tt.site' && parts.length >= 2 && parts[1]) {
+                url = new URL(`https://tiktok.com/_ttsite/${encodeURIComponent(parts[1])}`);
+            }
+            break;
     }
 
     return url;

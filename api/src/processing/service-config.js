@@ -40,6 +40,7 @@ export const services = {
             "tv/:postId",
             "reel/:postId",
             "reels/:postId",
+            "stories/highlights/:highlightId",
             "stories/:username/:storyId",
 
             /*
@@ -147,12 +148,14 @@ export const services = {
         patterns: [
             ":user/video/:postId",
             "i18n/share/video/:postId",
+            "_ttsite/:ttSiteLink",
             ":shortLink",
             "t/:shortLink",
             ":user/photo/:postId",
             "v/:postId.html"
         ],
         subdomains: ["vt", "vm", "m", "t", "pro"],
+        altDomains: ["tt.site"],
     },
     tumblr: {
         patterns: [

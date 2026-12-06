@@ -1,5 +1,5 @@
 import HLS from "hls-parser";
-import { env } from "../../config.js";
+import { env, genericUserAgent } from "../../config.js";
 import { merge } from '../../misc/utils.js';
 import { getCookie } from "../cookie/manager.js";
 
@@ -25,7 +25,7 @@ const genericHeaders = {
 
 let bearer = '';
 
-const getBearer = async (refresh = false) => {
+const getBearer = async (refresh = false, dispatcher) => {
     const cookie = getCookie('vimeo_bearer')?.values?.()?.access_token;
     if ((bearer || cookie) && !refresh) return bearer || cookie;
 
@@ -33,6 +33,7 @@ const getBearer = async (refresh = false) => {
         'https://api.vimeo.com/oauth/authorize/client',
         {
             method: 'POST',
+            dispatcher,
             body: new URLSearchParams({
                 scope: 'private public create edit delete interact upload purchased stats',
                 grant_type: 'client_credentials',
@@ -53,7 +54,7 @@ const getBearer = async (refresh = false) => {
     return bearer = oauthResponse.access_token;
 }
 
-const requestApiInfo = (bearerToken, videoId, password) => {
+const requestApiInfo = (bearerToken, videoId, password, dispatcher) => {
     if (password) {
         videoId += `:${password}`
     }
@@ -61,6 +62,7 @@ const requestApiInfo = (bearerToken, videoId, password) => {
     return fetch(
         `https://api.vimeo.com/videos/${videoId}`,
         {
+            dispatcher,
             headers: {
                 ...genericHeaders,
                 Authorization: `Bearer ${bearerToken}`,
@@ -76,34 +78,38 @@ const compareQuality = (rendition, requestedQuality) => {
     return Math.abs(quality - requestedQuality);
 }
 
-const getDirectLink = async (data, quality, subtitleLang) => {
-    if (!data.files) return;
+const findSubtitleUrl = (config, subtitleLang) => {
+    if (!subtitleLang || !config?.request?.text_tracks?.length) return;
+    const track = config.request.text_tracks.find(
+        t => t?.lang?.startsWith(subtitleLang) && t?.url
+    );
+    if (!track?.url) return;
+    return new URL(track.url, "https://player.vimeo.com/").toString();
+}
 
-    const match = data.files
-        .filter(f => f.rendition?.endsWith('p'))
-        .reduce((prev, next) => {
-            const delta = {
-                prev: compareQuality(prev.rendition, quality),
-                next: compareQuality(next.rendition, quality)
-            };
+const getDirectLink = async (data, quality, subtitleLang, dispatcher) => {
+    if (!Array.isArray(data.files) || !data.files.length) return;
 
-            return delta.prev < delta.next ? prev : next;
-        });
+    const candidates = data.files.filter(f => f?.rendition?.endsWith('p') && f.link);
+    if (!candidates.length) return;
+
+    const match = candidates.reduce((prev, next) => {
+        const delta = {
+            prev: compareQuality(prev.rendition, quality),
+            next: compareQuality(next.rendition, quality)
+        };
+
+        return delta.prev < delta.next ? prev : next;
+    });
 
     if (!match) return;
 
     let subtitles;
     if (subtitleLang && data.config_url) {
-        const config = await fetch(data.config_url)
+        const config = await fetch(data.config_url, { dispatcher })
                     .then(r => r.json())
                     .catch(() => {});
-
-        if (config && config.request?.text_tracks?.length) {
-            subtitles = config.request.text_tracks.find(
-                t => t.lang.startsWith(subtitleLang)
-            );
-            subtitles = new URL(subtitles.url, "https://player.vimeo.com/").toString();
-        }
+        subtitles = findSubtitleUrl(config, subtitleLang);
     }
 
     return {
@@ -118,23 +124,64 @@ const getDirectLink = async (data, quality, subtitleLang) => {
     }
 }
 
-const getHLS = async (configURL, obj) => {
+const pickHlsMasterUrl = (hlsConfig) => {
+    const cdns = hlsConfig?.cdns;
+    if (!cdns || typeof cdns !== 'object') return;
+    const defaultCdn = hlsConfig.default_cdn;
+    return (defaultCdn && cdns[defaultCdn]?.url)
+        || cdns.akfire_interconnect_quic?.url
+        || Object.values(cdns).find(c => c?.url)?.url;
+}
+
+const fromPlayerConfig = async (configURL, obj, { allowProgressive = false } = {}) => {
     if (!configURL) return;
 
-    const api = await fetch(configURL)
-                    .then(r => r.json())
-                    .catch(() => {});
-    if (!api) return { error: "fetch.fail" };
+    const api = await fetch(configURL, {
+        dispatcher: obj.dispatcher,
+        headers: {
+            'User-Agent': genericUserAgent,
+            'Referer': 'https://vimeo.com/',
+        }
+    })
+    .then(r => r.status === 200 ? r.json() : undefined)
+    .catch(() => {});
+    if (!api) return;
 
     if (api.video?.duration > env.durationLimit) {
         return { error: "content.too_long" };
     }
 
-    const urlMasterHLS = api.request?.files?.hls?.cdns?.akfire_interconnect_quic?.url;
-    if (!urlMasterHLS) return { error: "fetch.fail" };
+    const subtitles = findSubtitleUrl(api, obj.subtitleLang);
+    const metaFallback = {
+        title: api.video?.title,
+        artist: api.video?.owner?.name,
+    };
 
-    const masterHLS = await fetch(urlMasterHLS)
-                            .then(r => r.text())
+    if (allowProgressive && !obj.isAudioOnly) {
+        const progressive = (api.request?.files?.progressive || []).filter(p => p?.url && p?.quality);
+        if (progressive.length) {
+            const match = progressive.reduce((prev, next) =>
+                compareQuality(prev.quality, obj.quality) < compareQuality(next.quality, obj.quality) ? prev : next
+            );
+            return {
+                urls: match.url,
+                subtitles,
+                fileMetadata: metaFallback,
+                filenameAttributes: {
+                    resolution: match.width && match.height ? `${match.width}x${match.height}` : undefined,
+                    qualityLabel: match.quality,
+                    extension: "mp4"
+                },
+                bestAudio: "mp3",
+            };
+        }
+    }
+
+    const urlMasterHLS = pickHlsMasterUrl(api.request?.files?.hls);
+    if (!urlMasterHLS) return;
+
+    const masterHLS = await fetch(urlMasterHLS, { dispatcher: obj.dispatcher })
+                            .then(r => r.status === 200 ? r.text() : undefined)
                             .catch(() => {});
 
     if (!masterHLS) return { error: "fetch.fail" };
@@ -148,7 +195,7 @@ const getHLS = async (configURL, obj) => {
 
     if (obj.quality < resolutionMatch[variants[0]?.resolution?.width]) {
         bestQuality = variants.find(v =>
-            (obj.quality === resolutionMatch[v.resolution.width])
+            (obj.quality === resolutionMatch[v.resolution?.width])
         );
     }
 
@@ -160,7 +207,7 @@ const getHLS = async (configURL, obj) => {
 
     let urls = expandLink(bestQuality.uri);
 
-    const audioPath = bestQuality?.audio[0]?.uri;
+    const audioPath = bestQuality?.audio?.[0]?.uri;
     if (audioPath) {
         urls = [
             urls,
@@ -170,12 +217,18 @@ const getHLS = async (configURL, obj) => {
         return { error: "fetch.empty" };
     }
 
+    const width = bestQuality.resolution?.width;
+    const height = bestQuality.resolution?.height;
+    const matchedLabel = resolutionMatch[width] || height;
+
     return {
         urls,
         isHLS: true,
+        subtitles,
+        fileMetadata: metaFallback,
         filenameAttributes: {
-            resolution: `${bestQuality.resolution.width}x${bestQuality.resolution.height}`,
-            qualityLabel: `${resolutionMatch[bestQuality.resolution.width]}p`,
+            resolution: width && height ? `${width}x${height}` : undefined,
+            qualityLabel: matchedLabel ? `${matchedLabel}p` : undefined,
             extension: "mp4"
         },
         bestAudio: "mp3",
@@ -187,33 +240,43 @@ export default async function(obj) {
     if (quality < 240) quality = 240;
     if (!quality || obj.isAudioOnly) quality = 9000;
 
-    const bearerToken = await getBearer();
-    if (!bearerToken) {
-        return { error: "fetch.fail" };
+    let info;
+    const bearerToken = await getBearer(false, obj.dispatcher);
+    if (bearerToken) {
+        info = await requestApiInfo(bearerToken, obj.id, obj.password, obj.dispatcher);
+
+        // auth error, try to refresh the token
+        if (info?.error_code === 8003) {
+            const newBearer = await getBearer(true, obj.dispatcher);
+            if (newBearer) {
+                info = await requestApiInfo(newBearer, obj.id, obj.password, obj.dispatcher);
+            }
+        }
     }
 
-    let info = await requestApiInfo(bearerToken, obj.id, obj.password);
+    const hasApiInfo = Boolean(info && !info.error_code);
     let response;
 
-    // auth error, try to refresh the token
-    if (info?.error_code === 8003) {
-        const newBearer = await getBearer(true);
-        if (!newBearer) {
-            return { error: "fetch.fail" };
+    if (hasApiInfo) {
+        if (obj.isAudioOnly) {
+            response = await fromPlayerConfig(info.config_url, { ...obj, quality });
         }
-        info = await requestApiInfo(newBearer, obj.id, obj.password);
+        if (!response) {
+            response = await getDirectLink(info, quality, obj.subtitleLang, obj.dispatcher);
+        }
+        if (!response && info.config_url) {
+            response = await fromPlayerConfig(info.config_url, { ...obj, quality }, { allowProgressive: true });
+        }
     }
 
-    // if there's still no info, then return a generic error
-    if (!info || info.error_code) {
-        return { error: "fetch.empty" };
+    // Fallback directly to player config if API OAuth or metadata request failed
+    if (!response) {
+        const playerConfigUrl = obj.password
+            ? `https://player.vimeo.com/video/${obj.id}/config?h=${encodeURIComponent(obj.password)}`
+            : `https://player.vimeo.com/video/${obj.id}/config`;
+        response = await fromPlayerConfig(playerConfigUrl, { ...obj, quality }, { allowProgressive: true });
     }
 
-    if (obj.isAudioOnly) {
-        response = await getHLS(info.config_url, { ...obj, quality });
-    }
-
-    if (!response) response = await getDirectLink(info, quality, obj.subtitleLang);
     if (!response) response = { error: "fetch.empty" };
 
     if (response.error) {
@@ -221,8 +284,8 @@ export default async function(obj) {
     }
 
     const fileMetadata = {
-        title: info.name,
-        artist: info.user.name,
+        ...(info?.name || response.fileMetadata?.title ? { title: info?.name || response.fileMetadata?.title } : {}),
+        ...(info?.user?.name || response.fileMetadata?.artist ? { artist: info?.user?.name || response.fileMetadata?.artist } : {}),
     };
 
     if (response.subtitles) {

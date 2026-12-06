@@ -148,11 +148,13 @@ export default async function({ host, patternMatch, params, authType }) {
                 r = await tiktok({
                     postId: patternMatch.postId,
                     shortLink: patternMatch.shortLink,
+                    ttSiteLink: patternMatch.ttSiteLink,
                     fullAudio: params.tiktokFullAudio,
                     isAudioOnly,
                     h265: params.allowH265,
                     alwaysProxy: params.alwaysProxy,
                     subtitleLang,
+                    dispatcher,
                 });
                 break;
 
@@ -171,6 +173,7 @@ export default async function({ host, patternMatch, params, authType }) {
                     quality: params.videoQuality,
                     isAudioOnly,
                     subtitleLang,
+                    dispatcher,
                 });
                 break;
 
@@ -195,7 +198,8 @@ export default async function({ host, patternMatch, params, authType }) {
             case "pinterest":
                 r = await pinterest({
                     id: patternMatch.id,
-                    shortLink: patternMatch.shortLink || false
+                    shortLink: patternMatch.shortLink || false,
+                    dispatcher,
                 });
                 break;
 
@@ -227,7 +231,11 @@ export default async function({ host, patternMatch, params, authType }) {
                 break;
 
             case "dailymotion":
-                r = await dailymotion(patternMatch);
+                r = await dailymotion({
+                    ...patternMatch,
+                    isAudioOnly,
+                    dispatcher,
+                });
                 break;
 
             case "snapchat":

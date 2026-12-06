@@ -20,6 +20,7 @@ export const testers = {
     "instagram": pattern =>
         pattern.postId?.length <= 48 ||
         pattern.shareId?.length <= 16 ||
+        pattern.highlightId?.length <= 24 ||
         (pattern.username?.length <= 30 && pattern.storyId?.length <= 24),
 
     "loom": pattern =>
@@ -62,7 +63,8 @@ export const testers = {
 
     "tiktok": pattern =>
         pattern.postId?.length <= 21 ||
-        pattern.shortLink?.length <= 21,
+        pattern.shortLink?.length <= 21 ||
+        pattern.ttSiteLink?.length <= 32,
 
     "tumblr": pattern =>
         pattern.id?.length < 21 ||

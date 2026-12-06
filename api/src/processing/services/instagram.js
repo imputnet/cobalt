@@ -55,6 +55,27 @@ const getObjectFromEntries = (name, data) => {
     return obj && JSON.parse(obj);
 }
 
+const pickLargestCandidate = (candidates) => {
+    if (!Array.isArray(candidates) || !candidates.length) return;
+    return candidates.reduce((best, cur) => {
+        const bestArea = (best?.width || 0) * (best?.height || 0);
+        const curArea = (cur?.width || 0) * (cur?.height || 0);
+        return curArea > bestArea ? cur : best;
+    });
+}
+
+const pickLargestDisplayUrl = (node) => {
+    if (Array.isArray(node?.display_resources) && node.display_resources.length) {
+        const largest = node.display_resources.reduce((best, cur) => {
+            const bestArea = (best?.config_width || 0) * (best?.config_height || 0);
+            const curArea = (cur?.config_width || 0) * (cur?.config_height || 0);
+            return curArea > bestArea ? cur : best;
+        });
+        if (largest?.src) return largest.src;
+    }
+    return node?.display_url;
+}
+
 export default function instagram(obj) {
     const dispatcher = obj.dispatcher;
 
@@ -303,15 +324,16 @@ export default function instagram(obj) {
         const sidecar = shortcodeMedia?.edge_sidecar_to_children;
 
         if (sidecar) {
-            const picker = sidecar.edges.filter(e => e.node?.display_url)
+            const picker = sidecar.edges.filter(e => pickLargestDisplayUrl(e.node))
                 .map((e, i) => {
                     const type = e.node?.is_video && e.node?.video_url ? "video" : "photo";
+                    const displayUrl = pickLargestDisplayUrl(e.node);
 
                     let url;
                     if (type === "video") {
                         url = e.node?.video_url;
                     } else if (type === "photo") {
-                        url = e.node?.display_url;
+                        url = displayUrl;
                     }
 
                     let itemExt = type === "video" ? "mp4" : "jpg";
@@ -332,7 +354,7 @@ export default function instagram(obj) {
                         thumb: createStream({
                             service: "instagram",
                             type: "proxy",
-                            url: e.node?.display_url,
+                            url: displayUrl,
                             filename: `instagram_${id}_${i + 1}.jpg`
                         })
                     }
@@ -349,9 +371,10 @@ export default function instagram(obj) {
             }
         }
 
-        if (shortcodeMedia?.display_url) {
+        const bestDisplayUrl = pickLargestDisplayUrl(shortcodeMedia);
+        if (bestDisplayUrl) {
             return {
-                urls: shortcodeMedia.display_url,
+                urls: bestDisplayUrl,
                 isPhoto: true,
                 filename: `instagram_${id}.jpg`,
             }
@@ -361,16 +384,16 @@ export default function instagram(obj) {
     function extractNewPost(data, id, alwaysProxy) {
         const carousel = data.carousel_media;
         if (carousel) {
-            const picker = carousel.filter(e => e?.image_versions2)
+            const picker = carousel.filter(e => pickLargestCandidate(e?.image_versions2?.candidates)?.url)
                 .map((e, i) => {
-                    const type = e.video_versions ? "video" : "photo";
-                    const imageUrl = e.image_versions2.candidates[0].url;
+                    const type = e.video_versions?.length ? "video" : "photo";
+                    const imageUrl = pickLargestCandidate(e.image_versions2.candidates).url;
 
                     let url = imageUrl;
                     let itemExt = type === "video" ? "mp4" : "jpg";
 
                     if (type === "video") {
-                        const video = e.video_versions.reduce((a, b) => a.width * a.height < b.width * b.height ? b : a);
+                        const video = pickLargestCandidate(e.video_versions);
                         url = video.url;
                     }
 
@@ -397,16 +420,16 @@ export default function instagram(obj) {
                 });
 
             if (picker.length) return { picker }
-        } else if (data.video_versions) {
-            const video = data.video_versions.reduce((a, b) => a.width * a.height < b.width * b.height ? b : a)
+        } else if (data.video_versions?.length) {
+            const video = pickLargestCandidate(data.video_versions);
             return {
                 urls: video.url,
                 filename: `instagram_${id}.mp4`,
                 audioFilename: `instagram_${id}_audio`
             }
-        } else if (data.image_versions2?.candidates) {
+        } else if (data.image_versions2?.candidates?.length) {
             return {
-                urls: data.image_versions2.candidates[0].url,
+                urls: pickLargestCandidate(data.image_versions2.candidates).url,
                 isPhoto: true,
                 filename: `instagram_${id}.jpg`,
             }
@@ -461,11 +484,47 @@ export default function instagram(obj) {
 
     async function usernameToId(username, cookie) {
         const url = new URL('https://www.instagram.com/api/v1/users/web_profile_info/');
-            url.searchParams.set('username', username);
+        url.searchParams.set('username', username);
 
         try {
             const data = await request(url, cookie);
-            return data?.data?.user?.id;
+            if (data?.data?.user?.id) return data.data.user.id;
+        } catch {}
+
+        // Fallback for business/creator accounts where web_profile_info returns 400
+        try {
+            const html = await fetch(`https://www.instagram.com/${encodeURIComponent(username)}/`, {
+                headers: {
+                    ...embedHeaders,
+                    cookie
+                },
+                dispatcher
+            }).then(r => r.text());
+
+            const match = html.match(/"profile_id":"(\d+)"/)
+                || html.match(/profilePage_(\d+)/)
+                || html.match(/"target_id":"(\d+)"/);
+            if (match?.[1]) return match[1];
+        } catch {}
+    }
+
+    async function fetchReelsMedia(reelId, cookie) {
+        const dtsgId = await findDtsgId(cookie);
+
+        const url = new URL('https://www.instagram.com/api/graphql/');
+        const requestData = {
+            fb_dtsg: dtsgId,
+            jazoest: '26438',
+            variables: JSON.stringify({
+                reel_ids_arr: [ reelId ],
+            }),
+            server_timestamps: true,
+            doc_id: '25317500907894419'
+        };
+
+        try {
+            const data = await request(url, cookie, 'POST', requestData);
+            return data?.data?.xdt_api__v1__feed__reels_media?.reels_media?.find(m => m.id === reelId);
         } catch {}
     }
 
@@ -476,30 +535,12 @@ export default function instagram(obj) {
         const userId = await usernameToId(username, cookie);
         if (!userId) return { error: "fetch.empty" };
 
-        const dtsgId = await findDtsgId(cookie);
-
-        const url = new URL('https://www.instagram.com/api/graphql/');
-        const requestData = {
-            fb_dtsg: dtsgId,
-            jazoest: '26438',
-            variables: JSON.stringify({
-                reel_ids_arr : [ userId ],
-            }),
-            server_timestamps: true,
-            doc_id: '25317500907894419'
-        };
-
-        let media;
-        try {
-            const data = (await request(url, cookie, 'POST', requestData));
-            media = data?.data?.xdt_api__v1__feed__reels_media?.reels_media?.find(m => m.id === userId);
-        } catch {}
-
-        const item = media.items.find(m => m.pk === id);
+        const media = await fetchReelsMedia(userId, cookie);
+        const item = media?.items?.find(m => m.pk === id);
         if (!item) return { error: "fetch.empty" };
 
-        if (item.video_versions) {
-            const video = item.video_versions.reduce((a, b) => a.width * a.height < b.width * b.height ? b : a)
+        if (item.video_versions?.length) {
+            const video = pickLargestCandidate(item.video_versions);
             return {
                 urls: video.url,
                 filename: `instagram_${id}.mp4`,
@@ -507,9 +548,9 @@ export default function instagram(obj) {
             }
         }
 
-        if (item.image_versions2?.candidates) {
+        if (item.image_versions2?.candidates?.length) {
             return {
-                urls: item.image_versions2.candidates[0].url,
+                urls: pickLargestCandidate(item.image_versions2.candidates).url,
                 isPhoto: true,
                 filename: `instagram_${id}.jpg`,
             }
@@ -518,7 +559,72 @@ export default function instagram(obj) {
         return { error: "link.unsupported" };
     }
 
-    const { postId, shareId, storyId, username, alwaysProxy } = obj;
+    async function getHighlight(highlightId, alwaysProxy) {
+        const cookie = getCookie('instagram');
+        if (!cookie) return { error: "link.unsupported" };
+
+        const media = await fetchReelsMedia(`highlight:${highlightId}`, cookie);
+        const items = media?.items;
+        if (!Array.isArray(items) || !items.length) return { error: "fetch.empty" };
+
+        if (items.length === 1) {
+            const item = items[0];
+            if (item.video_versions?.length) {
+                const video = pickLargestCandidate(item.video_versions);
+                return {
+                    urls: video.url,
+                    filename: `instagram_highlight_${highlightId}.mp4`,
+                    audioFilename: `instagram_highlight_${highlightId}_audio`,
+                };
+            }
+            const img = pickLargestCandidate(item.image_versions2?.candidates);
+            if (img?.url) {
+                return {
+                    urls: img.url,
+                    isPhoto: true,
+                    filename: `instagram_highlight_${highlightId}.jpg`,
+                };
+            }
+        }
+
+        const picker = items
+            .map((item, i) => {
+                const isVideo = Boolean(item.video_versions?.length);
+                const imageUrl = pickLargestCandidate(item.image_versions2?.candidates)?.url;
+                const url = isVideo
+                    ? pickLargestCandidate(item.video_versions)?.url
+                    : imageUrl;
+                if (!url) return null;
+
+                const type = isVideo ? "video" : "photo";
+                const itemExt = isVideo ? "mp4" : "jpg";
+                const proxiedUrl = alwaysProxy ? createStream({
+                    service: "instagram",
+                    type: "proxy",
+                    url,
+                    filename: `instagram_highlight_${highlightId}_${i + 1}.${itemExt}`,
+                }) : url;
+
+                return {
+                    type,
+                    url: proxiedUrl,
+                    ...(imageUrl ? {
+                        thumb: createStream({
+                            service: "instagram",
+                            type: "proxy",
+                            url: imageUrl,
+                            filename: `instagram_highlight_${highlightId}_${i + 1}.jpg`,
+                        })
+                    } : {}),
+                };
+            })
+            .filter(Boolean);
+
+        if (picker.length) return { picker };
+        return { error: "fetch.empty" };
+    }
+
+    const { postId, shareId, storyId, highlightId, username, alwaysProxy } = obj;
 
     if (shareId) {
         return resolveRedirectingURL(
@@ -535,6 +641,7 @@ export default function instagram(obj) {
     }
 
     if (postId) return getPost(postId, alwaysProxy);
+    if (highlightId) return getHighlight(highlightId, alwaysProxy);
     if (username && storyId) return getStory(username, storyId);
 
     return { error: "fetch.empty" }
