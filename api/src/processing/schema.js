@@ -11,11 +11,11 @@ export const apiSchema = z.object({
     ).default("128"),
 
     audioFormat: z.enum(
-        ["best", "mp3", "ogg", "wav", "opus"]
+        ["best", "mp3", "ogg", "wav", "opus", "m4a", "flac"]
     ).default("mp3"),
 
     downloadMode: z.enum(
-        ["auto", "audio", "mute"]
+        ["auto", "audio", "mute", "thumbnail"]
     ).default("auto"),
 
     filenameStyle: z.enum(

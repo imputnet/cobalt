@@ -49,7 +49,8 @@ export default async function({ host, patternMatch, params, authType }) {
     try {
         let r,
             isAudioOnly = params.downloadMode === "audio",
-            isAudioMuted = params.downloadMode === "mute";
+            isAudioMuted = params.downloadMode === "mute",
+            isThumbnailOnly = params.downloadMode === "thumbnail";
 
         if (!testers[host]) {
             return createResponse("error", {
@@ -57,6 +58,15 @@ export default async function({ host, patternMatch, params, authType }) {
             });
         }
         if (!(testers[host](patternMatch))) {
+            return createResponse("error", {
+                code: "error.api.link.unsupported",
+                context: {
+                    service: friendlyServiceName(host),
+                }
+            });
+        }
+
+        if (isThumbnailOnly && host !== "youtube") {
             return createResponse("error", {
                 code: "error.api.link.unsupported",
                 context: {
@@ -118,14 +128,16 @@ export default async function({ host, patternMatch, params, authType }) {
                     container: params.youtubeVideoContainer,
                     isAudioOnly,
                     isAudioMuted,
+                    isThumbnailOnly,
+                    audioFormat: params.audioFormat,
                     dubLang: params.youtubeDubLang,
                     youtubeHLS,
                     subtitleLang,
                 }
 
-                if (url.hostname === "music.youtube.com" || isAudioOnly) {
+                if (!isThumbnailOnly && (url.hostname === "music.youtube.com" || isAudioOnly)) {
                     fetchInfo.quality = "1080";
-                    fetchInfo.codec = "vp9";
+                    fetchInfo.codec = params.audioFormat === "m4a" ? "h264" : "vp9";
                     fetchInfo.isAudioOnly = true;
                     fetchInfo.isAudioMuted = false;
 

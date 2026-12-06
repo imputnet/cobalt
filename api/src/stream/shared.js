@@ -83,6 +83,10 @@ export function estimateAudioMultiplier(streamInfo) {
         return 1411 / 128;
     }
 
+    if (streamInfo.audioFormat === 'flac') {
+        return 900 / 128;
+    }
+
     if (streamInfo.audioCopy) {
         return 1;
     }

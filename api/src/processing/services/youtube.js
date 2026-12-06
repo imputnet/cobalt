@@ -188,6 +188,27 @@ const getSubtitles = async (info, dispatcher, subtitleLang) => {
 }
 
 export default async function (o) {
+    if (o.isThumbnailOnly) {
+        const candidates = [
+            `https://i.ytimg.com/vi/${o.id}/maxresdefault.jpg`,
+            `https://i.ytimg.com/vi/${o.id}/sddefault.jpg`,
+            `https://i.ytimg.com/vi/${o.id}/hqdefault.jpg`,
+        ];
+        for (const candidate of candidates) {
+            const ok = await globalThis.fetch(candidate, { method: "HEAD", dispatcher: o.dispatcher })
+                .then(r => r.status === 200)
+                .catch(() => false);
+            if (ok) {
+                return {
+                    urls: candidate,
+                    isPhoto: true,
+                    filename: `youtube_${o.id}_thumbnail.jpg`,
+                };
+            }
+        }
+        return { error: "fetch.empty" };
+    }
+
     const quality = o.quality === "max" ? 9000 : Number(o.quality);
 
     let useHLS = o.youtubeHLS;

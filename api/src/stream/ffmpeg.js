@@ -153,22 +153,27 @@ const remux = async (streamInfo, res) => {
 }
 
 const convertAudio = async (streamInfo, res) => {
+    const isLossless = streamInfo.audioFormat === 'wav' || streamInfo.audioFormat === 'flac';
     const args = [
         '-i', streamInfo.urls,
         '-vn',
-        ...(streamInfo.audioCopy ? ['-c:a', 'copy'] : ['-b:a', `${streamInfo.audioBitrate}k`]),
+        ...(streamInfo.audioCopy
+            ? ['-c:a', 'copy']
+            : isLossless
+                ? []
+                : ['-b:a', `${streamInfo.audioBitrate}k`]),
     ];
 
     if (streamInfo.audioFormat === 'mp3' && streamInfo.audioBitrate === '8') {
         args.push('-ar', '12000');
     }
 
-    if (streamInfo.audioFormat === 'opus') {
+    if (streamInfo.audioFormat === 'opus' && !streamInfo.audioCopy) {
         args.push('-vbr', 'off');
     }
 
-    if (streamInfo.audioFormat === 'mp4a') {
-        args.push('-movflags', 'frag_keyframe+empty_moov');
+    if (streamInfo.audioFormat === 'm4a') {
+        args.push('-movflags', 'empty_moov', '-frag_duration', '1000000');
     }
 
     if (streamInfo.metadata) {

@@ -212,7 +212,9 @@ export default function({
                     audioFormat = serviceBestAudio;
                     processType = "proxy";
 
-                    if (host === "soundcloud") {
+                    // SoundCloud HLS AAC and YouTube WebM-wrapped Opus must be remuxed
+                    // into their target container (.m4a / .opus) instead of raw proxying.
+                    if (host === "soundcloud" || (host === "youtube" && serviceBestAudio === "opus")) {
                         processType = "audio";
                         copy = true;
                     }
@@ -220,6 +222,13 @@ export default function({
                     audioFormat = "m4a";
                     copy = true;
                 }
+            } else if (
+                host === "youtube"
+                && !r.isHLS
+                && ((audioFormat === "opus" && r.bestAudio === "opus")
+                    || (audioFormat === "m4a" && r.bestAudio === "m4a"))
+            ) {
+                copy = true;
             }
 
             if (r.isHLS || host === "vimeo") {
