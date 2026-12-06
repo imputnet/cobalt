@@ -114,7 +114,7 @@ const formatKeys = (keyData) => {
         if (data.ips) {
             formatted[key].ips = data.ips.map(addr => {
                 if (ip.isValid(addr)) {
-                    const parsed = ip.parse(addr);
+                    const parsed = ip.process(addr);
                     const range = parsed.kind() === 'ipv6' ? 128 : 32;
                     return [ parsed, range ];
                 }
@@ -208,7 +208,7 @@ export const validateAuthorization = (req) => {
     if (matchingKey.ips) {
         let addr;
         try {
-            addr = ip.parse(req.ip);
+            addr = ip.process(req.ip);
         } catch {
             return err("invalid_ip");
         }
