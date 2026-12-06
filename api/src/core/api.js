@@ -184,7 +184,7 @@ export const runAPI = async (express, app, __dirname, isPrimary = true) => {
                 return fail(res, "error.api.auth.jwt.invalid");
             }
 
-            req.rateLimitKey = hashHmac(token, 'rate');
+            req.rateLimitKey = hashHmac(token, 'rate').toString('base64url');
             req.authType = "session";
         } catch {
             return fail(res, "error.api.generic");
