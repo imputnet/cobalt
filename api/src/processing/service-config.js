@@ -1,7 +1,7 @@
 import UrlPattern from "url-pattern";
 
 export const audioIgnore = new Set(["vk", "ok", "loom"]);
-export const hlsExceptions = new Set(["dailymotion", "vimeo", "rutube", "bsky", "youtube"]);
+export const hlsExceptions = new Set(["dailymotion", "vimeo", "rutube", "bsky", "youtube", "twitch"]);
 
 export const services = {
     bilibili: {
@@ -164,7 +164,7 @@ export const services = {
         subdomains: "*",
     },
     twitch: {
-        patterns: [":channel/clip/:clip"],
+        patterns: [":channel/clip/:clip", "videos/:vodId"],
         tld: "tv",
         subdomains: ["clips", "www", "m"],
     },
@@ -210,7 +210,8 @@ export const services = {
             "watch?v=:id",
             "embed/:id",
             "watch/:id",
-            "v/:id"
+            "v/:id",
+            "clip/:clipId"
         ],
         subdomains: ["music", "m"],
     }

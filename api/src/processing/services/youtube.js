@@ -4,7 +4,7 @@ import ivm from "isolated-vm";
 import { fetch, Request } from "undici";
 import { Innertube, Platform, Session } from "youtubei.js";
 
-import { env } from "../../config.js";
+import { env, genericUserAgent } from "../../config.js";
 import { getCookie } from "../cookie/manager.js";
 import { getYouTubeSession } from "../helpers/youtube-session.js";
 
@@ -187,7 +187,52 @@ const getSubtitles = async (info, dispatcher, subtitleLang) => {
     }
 }
 
+const resolveYouTubeClip = async (clipId, dispatcher) => {
+    const html = await globalThis.fetch(`https://www.youtube.com/clip/${encodeURIComponent(clipId)}`, {
+        dispatcher,
+        headers: {
+            "user-agent": genericUserAgent,
+            "accept-language": "en-US,en;q=0.9",
+        },
+    }).then(r => r.status === 200 ? r.text() : undefined).catch(() => {});
+
+    if (!html) return;
+
+    const clipConfigMatch = html.match(/"clipConfig"\s*:\s*(\{[^}]+\})/);
+    let clipConfig;
+    try {
+        clipConfig = clipConfigMatch && JSON.parse(clipConfigMatch[1]);
+    } catch {}
+
+    const startMs = Number(clipConfig?.startTimeMs);
+    const endMs = Number(clipConfig?.endTimeMs);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return;
+
+    const videoId = html.match(/"currentVideoEndpoint"\s*:\s*\{[^}]*"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"/)?.[1]
+        || html.match(/"videoDetails"\s*:\s*\{[^}]*"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"/)?.[1]
+        || html.match(/"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"/)?.[1];
+
+    if (!videoId) return;
+
+    return {
+        videoId,
+        clipStart: startMs / 1000,
+        clipEnd: endMs / 1000,
+    };
+}
+
 export default async function (o) {
+    if (o.clipId && !o.id) {
+        const resolved = await resolveYouTubeClip(o.clipId, o.dispatcher);
+        if (!resolved) return { error: "fetch.fail" };
+        o = {
+            ...o,
+            id: resolved.videoId,
+            clipStart: o.clipStart ?? resolved.clipStart,
+            clipEnd: o.clipEnd ?? resolved.clipEnd,
+        };
+    }
+
     const quality = o.quality === "max" ? 9000 : Number(o.quality);
 
     let useHLS = o.youtubeHLS;
@@ -324,7 +369,13 @@ export default async function (o) {
         return { error: "content.video.live" };
     }
 
-    if (basicInfo.duration > env.durationLimit) {
+    const clipDuration =
+        typeof o.clipStart === "number" && typeof o.clipEnd === "number" && o.clipEnd > o.clipStart
+            ? o.clipEnd - o.clipStart
+            : undefined;
+    const effectiveDuration = clipDuration ?? basicInfo.duration;
+
+    if (effectiveDuration > env.durationLimit) {
         return { error: "content.too_long" };
     }
 
@@ -587,6 +638,8 @@ export default async function (o) {
             bestAudio,
             isHLS: useHLS,
             originalRequest,
+            ...(o.clipStart !== undefined ? { clipStart: o.clipStart } : {}),
+            ...(o.clipEnd !== undefined ? { clipEnd: o.clipEnd } : {}),
 
             cover,
             cropCover: basicInfo.author.endsWith("- Topic"),
@@ -634,7 +687,9 @@ export default async function (o) {
             filenameAttributes,
             fileMetadata,
             isHLS: useHLS,
-            originalRequest
+            originalRequest,
+            ...(o.clipStart !== undefined ? { clipStart: o.clipStart } : {}),
+            ...(o.clipEnd !== undefined ? { clipEnd: o.clipEnd } : {}),
         }
     }
 

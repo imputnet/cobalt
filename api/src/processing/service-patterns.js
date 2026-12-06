@@ -69,7 +69,8 @@ export const testers = {
         (pattern.id?.length < 21 && pattern.user?.length <= 32),
 
     "twitch": pattern =>
-        pattern.channel && pattern.clip?.length <= 100,
+        (pattern.channel && pattern.clip?.length <= 100) ||
+        /^\d{1,16}$/.test(pattern.vodId || ""),
 
     "twitter": pattern =>
         pattern.id?.length < 20,
@@ -82,5 +83,6 @@ export const testers = {
         (pattern.ownerId?.length <= 10 && pattern.videoId?.length <= 10 && pattern.videoId?.accessKey <= 18),
 
     "youtube": pattern =>
-        pattern.id?.length <= 11,
+        pattern.id?.length <= 11 ||
+        (pattern.clipId?.length >= 10 && pattern.clipId?.length <= 64),
 }

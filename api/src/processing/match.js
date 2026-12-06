@@ -65,6 +65,16 @@ export default async function({ host, patternMatch, params, authType }) {
             });
         }
 
+        if (
+            params.clipStart !== undefined
+            && params.clipEnd !== undefined
+            && params.clipEnd <= params.clipStart
+        ) {
+            return createResponse("error", {
+                code: "error.api.invalid_body"
+            });
+        }
+
         // youtubeHLS will be fully removed in the future
         let youtubeHLS = params.youtubeHLS;
         const hlsEnv = env.enableDeprecatedYoutubeHls;
@@ -112,7 +122,10 @@ export default async function({ host, patternMatch, params, authType }) {
             case "youtube":
                 let fetchInfo = {
                     dispatcher,
-                    id: patternMatch.id.slice(0, 11),
+                    id: patternMatch.id?.slice(0, 11),
+                    clipId: patternMatch.clipId,
+                    clipStart: params.clipStart,
+                    clipEnd: params.clipEnd,
                     quality: params.videoQuality,
                     codec: params.youtubeVideoCodec,
                     container: params.youtubeVideoContainer,
@@ -210,8 +223,10 @@ export default async function({ host, patternMatch, params, authType }) {
             case "twitch":
                 r = await twitch({
                     clipId: patternMatch.clip || false,
+                    vodId: patternMatch.vodId || false,
                     quality: params.videoQuality,
                     isAudioOnly,
+                    dispatcher,
                 });
                 break;
 
@@ -331,6 +346,8 @@ export default async function({ host, patternMatch, params, authType }) {
             audioBitrate: params.audioBitrate,
             alwaysProxy: params.alwaysProxy || localProcessing === "forced",
             localProcessing,
+            clipStart: params.clipStart ?? r.clipStart,
+            clipEnd: params.clipEnd ?? r.clipEnd,
         })
     } catch {
         return createResponse("error", {

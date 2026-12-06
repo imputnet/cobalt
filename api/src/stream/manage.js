@@ -45,6 +45,8 @@ export function createStream(obj) {
 
             // url to a subtitle file
             subtitles: obj.subtitles,
+            ...(obj.clipStart !== undefined ? { clipStart: obj.clipStart } : {}),
+            ...(obj.clipEnd !== undefined ? { clipEnd: obj.clipEnd } : {}),
         };
 
     // FIXME: this is now a Promise, but it is not awaited

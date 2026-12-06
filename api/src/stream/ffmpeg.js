@@ -96,10 +96,27 @@ const render = async (res, streamInfo, ffargs, estimateMultiplier) => {
     }
 }
 
+const getClipStart = (streamInfo) =>
+    typeof streamInfo.clipStart === 'number' && Number.isFinite(streamInfo.clipStart) && streamInfo.clipStart > 0
+        ? streamInfo.clipStart
+        : undefined;
+
+const getClipDuration = (streamInfo) => {
+    if (typeof streamInfo.clipEnd !== 'number' || !Number.isFinite(streamInfo.clipEnd)) return;
+    const start = getClipStart(streamInfo) || 0;
+    const duration = streamInfo.clipEnd - start;
+    return duration > 0 ? duration : undefined;
+};
+
 const remux = async (streamInfo, res) => {
     const format = streamInfo.filename.split('.').pop();
     const urls = Array.isArray(streamInfo.urls) ? streamInfo.urls : [streamInfo.urls];
-    const args = urls.flatMap(url => ['-i', url]);
+    const clipStart = getClipStart(streamInfo);
+    const clipDuration = getClipDuration(streamInfo);
+    const args = urls.flatMap(url => [
+        ...(clipStart !== undefined ? ['-ss', String(clipStart)] : []),
+        '-i', url,
+    ]);
 
     // if the stream type is merge, we expect two URLs
     if (streamInfo.type === 'merge' && urls.length !== 2) {
@@ -147,13 +164,23 @@ const remux = async (streamInfo, res) => {
         args.push(...convertMetadataToFFmpeg(streamInfo.metadata));
     }
 
+    if (clipDuration !== undefined) {
+        args.push('-t', String(clipDuration));
+    }
+    if (clipStart !== undefined || clipDuration !== undefined) {
+        args.push('-avoid_negative_ts', 'make_zero');
+    }
+
     args.push('-f', format === 'mkv' ? 'matroska' : format, 'pipe:3');
 
     await render(res, streamInfo, args);
 }
 
 const convertAudio = async (streamInfo, res) => {
+    const clipStart = getClipStart(streamInfo);
+    const clipDuration = getClipDuration(streamInfo);
     const args = [
+        ...(clipStart !== undefined ? ['-ss', String(clipStart)] : []),
         '-i', streamInfo.urls,
         '-vn',
         ...(streamInfo.audioCopy ? ['-c:a', 'copy'] : ['-b:a', `${streamInfo.audioBitrate}k`]),
@@ -175,6 +202,10 @@ const convertAudio = async (streamInfo, res) => {
         args.push(...convertMetadataToFFmpeg(streamInfo.metadata));
     }
 
+    if (clipDuration !== undefined) {
+        args.push('-t', String(clipDuration));
+    }
+
     args.push(
         '-f',
         streamInfo.audioFormat === 'm4a' ? 'ipod' : streamInfo.audioFormat,
@@ -190,13 +221,17 @@ const convertAudio = async (streamInfo, res) => {
 }
 
 const convertGif = async (streamInfo, res) => {
+    const clipStart = getClipStart(streamInfo);
+    const clipDuration = getClipDuration(streamInfo);
     const args = [
+        ...(clipStart !== undefined ? ['-ss', String(clipStart)] : []),
         '-i', streamInfo.urls,
 
         '-vf',
         'scale=-1:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse',
         '-loop', '0',
 
+        ...(clipDuration !== undefined ? ['-t', String(clipDuration)] : []),
         '-f', 'gif', 'pipe:3',
     ];
 

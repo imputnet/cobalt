@@ -21,7 +21,16 @@ export default function({
     audioBitrate,
     alwaysProxy,
     localProcessing,
+    clipStart,
+    clipEnd,
 }) {
+    if (clipStart !== undefined && clipEnd !== undefined && clipEnd <= clipStart) {
+        return createResponse("error", {
+            code: "error.api.invalid_body"
+        });
+    }
+    const hasClip = clipStart !== undefined || clipEnd !== undefined;
+
     let action,
         responseType = "tunnel",
         defaultParams = {
@@ -36,6 +45,8 @@ export default function({
             subtitles: r.subtitles,
             cover: !disableMetadata ? r.cover : false,
             cropCover: !disableMetadata ? r.cropCover : false,
+            ...(clipStart !== undefined ? { clipStart } : {}),
+            ...(clipEnd !== undefined ? { clipEnd } : {}),
         },
         params = {};
 
@@ -244,6 +255,16 @@ export default function({
         defaultParams.filename += `.${audioFormat}`;
     }
 
+    if (hasClip) {
+        if (action === "video" && (responseType === "redirect" || params.type === "proxy")) {
+            responseType = "tunnel";
+            params.type = "remux";
+        } else if (action === "audio" && params.type === "proxy") {
+            params.type = "audio";
+            params.audioCopy = true;
+        }
+    }
+
     // alwaysProxy is set to true in match.js if localProcessing is forced
     if (alwaysProxy && responseType === "redirect") {
         responseType = "tunnel";
@@ -252,7 +273,7 @@ export default function({
 
     // TODO: add support for HLS
     // (very painful)
-    if (!params.isHLS && responseType !== "picker") {
+    if (!params.isHLS && responseType !== "picker" && !hasClip) {
         const isPreferredWithExtra =
             localProcessing === "preferred" && extraProcessingTypes.has(params.type);
 
