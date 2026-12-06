@@ -140,6 +140,7 @@ export default async function({ host, patternMatch, params, authType }) {
             case "reddit":
                 r = await reddit({
                     ...patternMatch,
+                    alwaysProxy: params.alwaysProxy,
                     dispatcher,
                 });
                 break;

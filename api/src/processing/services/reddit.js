@@ -1,8 +1,9 @@
 import { resolveRedirectingURL } from "../url.js";
 import { genericUserAgent, env } from "../../config.js";
 import { getCookie, updateCookieValues } from "../cookie/manager.js";
+import { createStream } from "../../stream/manage.js";
 
-async function getAccessToken() {
+async function getAccessToken(dispatcher) {
     /* "cookie" in cookiefile needs to contain:
      * client_id, client_secret, refresh_token
      * e.g. client_id=bla; client_secret=bla; refresh_token=bla
@@ -24,6 +25,7 @@ async function getAccessToken() {
 
     const data = await fetch('https://www.reddit.com/api/v1/access_token', {
         method: 'POST',
+        dispatcher,
         headers: {
             'authorization': `Basic ${Buffer.from(
                 [values.client_id, values.client_secret].join(':')
@@ -48,12 +50,77 @@ async function getAccessToken() {
     return access_token;
 }
 
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp)(\?.*)?$/i;
+
+function unescapeUrl(url) {
+    return typeof url === "string" ? url.replace(/&amp;/g, "&") : undefined;
+}
+
+function extFromMimeOrUrl(mime, url) {
+    if (mime?.includes("png")) return "png";
+    if (mime?.includes("webp")) return "webp";
+    if (mime?.includes("gif")) return "gif";
+    if (mime?.includes("mp4")) return "mp4";
+    const m = url?.match(/\.(jpe?g|png|webp|gif|mp4)(?:\?|$)/i);
+    if (m) return m[1].toLowerCase() === "jpeg" ? "jpg" : m[1].toLowerCase();
+    return "jpg";
+}
+
+function extractGallery(data, sourceId, alwaysProxy) {
+    const items = data?.gallery_data?.items;
+    const meta = data?.media_metadata;
+    if (!data?.is_gallery || !Array.isArray(items) || !meta) return;
+
+    const picker = [];
+    for (const entry of items) {
+        const media = meta[entry?.media_id];
+        if (!media || media.status !== "valid") continue;
+
+        const isGif = media.e === "AnimatedImage";
+        const rawUrl = unescapeUrl(
+            isGif ? (media.s?.mp4 || media.s?.gif) : media.s?.u
+        );
+        if (!rawUrl) continue;
+
+        const type = isGif && media.s?.mp4 ? "gif" : "photo";
+        const ext = extFromMimeOrUrl(media.m, rawUrl);
+        const index = picker.length + 1;
+        const url = alwaysProxy ? createStream({
+            service: "reddit",
+            type: "proxy",
+            url: rawUrl,
+            filename: `reddit_${sourceId}_${index}.${ext}`,
+        }) : rawUrl;
+
+        const thumb = unescapeUrl(media.p?.[media.p.length - 1]?.u);
+        picker.push({
+            type,
+            url,
+            ...(thumb ? { thumb } : {}),
+        });
+    }
+
+    if (picker.length === 1 && picker[0].type === "photo") {
+        const single = meta[items[0].media_id];
+        const rawUrl = unescapeUrl(single?.s?.u);
+        if (rawUrl) {
+            return {
+                isPhoto: true,
+                urls: rawUrl,
+                filename: `reddit_${sourceId}.${extFromMimeOrUrl(single.m, rawUrl)}`,
+            };
+        }
+    }
+
+    if (picker.length) return { picker };
+}
+
 export default async function(obj) {
     let params = obj;
-    const accessToken = await getAccessToken();
+    const accessToken = await getAccessToken(obj.dispatcher);
     const headers = {
         'user-agent': genericUserAgent,
-        authorization: accessToken && `Bearer ${accessToken}`,
+        ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
         accept: 'application/json'
     };
 
@@ -64,7 +131,7 @@ export default async function(obj) {
         );
     }
 
-    if (!params.id && params.shareId) {
+    if (!params?.id && params?.shareId) {
         params = await resolveRedirectingURL(
             `https://www.reddit.com/r/${params.sub}/s/${params.shareId}`,
             obj.dispatcher, headers
@@ -78,14 +145,27 @@ export default async function(obj) {
     if (accessToken) url.hostname = 'oauth.reddit.com';
 
     let data = await fetch(
-        url, { headers }
+        url, { headers, dispatcher: obj.dispatcher }
     ).then(r => r.json()).catch(() => {});
 
     if (!data || !Array.isArray(data)) {
         return { error: "fetch.fail" }
     }
 
-    data = data[0]?.data?.children[0]?.data;
+    data = data[0]?.data?.children?.[0]?.data;
+    if (!data) return { error: "fetch.empty" };
+
+    // unwrap crossposts when the outer post has no direct media of its own
+    if (
+        !data.secure_media?.reddit_video
+        && !data.is_gallery
+        && !data.url?.endsWith('.gif')
+        && !IMAGE_EXT_RE.test(data.url || '')
+        && Array.isArray(data.crosspost_parent_list)
+        && data.crosspost_parent_list.length
+    ) {
+        data = data.crosspost_parent_list[0];
+    }
 
     let sourceId;
     if (params.sub || params.user) {
@@ -100,41 +180,55 @@ export default async function(obj) {
         filename: `reddit_${sourceId}.gif`,
     }
 
-    if (!data.secure_media?.reddit_video)
+    const gallery = extractGallery(data, sourceId, obj.alwaysProxy);
+    if (gallery) return gallery;
+
+    if (!data.secure_media?.reddit_video) {
+        const imageUrl = unescapeUrl(data.url);
+        if (imageUrl && (data.post_hint === "image" || IMAGE_EXT_RE.test(imageUrl))) {
+            const ext = extFromMimeOrUrl(undefined, imageUrl);
+            return {
+                isPhoto: true,
+                urls: imageUrl,
+                filename: `reddit_${sourceId}.${ext}`,
+            };
+        }
         return { error: "fetch.empty" };
+    }
 
     if (data.secure_media?.reddit_video?.duration > env.durationLimit)
         return { error: "content.too_long" };
 
     const video = data.secure_media?.reddit_video?.fallback_url?.split('?')[0];
+    if (!video) return { error: "fetch.empty" };
 
-    let audio = false,
-        audioFileLink = `${data.secure_media?.reddit_video?.fallback_url?.split('DASH')[0]}audio`;
-
-    if (video.match('.mp4')) {
-        audioFileLink = `${video.split('_')[0]}_audio.mp4`
+    const audioCandidates = [];
+    const basePrefix = video.includes('_') ? video.split('_')[0] : null;
+    if (video.includes('.mp4') && basePrefix) {
+        audioCandidates.push(
+            `${basePrefix}_audio.mp4`,
+            `${basePrefix}_AUDIO_128.mp4`,
+            `${basePrefix}_AUDIO_64.mp4`,
+        );
+    } else {
+        audioCandidates.push(`${video.split('DASH')[0]}audio`);
     }
 
-    // test the existence of audio
-    await fetch(audioFileLink, { method: "HEAD" }).then(r => {
-        if (Number(r.status) === 200) {
-            audio = true
+    let audioFileLink;
+    for (const candidate of audioCandidates) {
+        const ok = await fetch(candidate, { method: "HEAD", dispatcher: obj.dispatcher })
+            .then(r => Number(r.status) === 200)
+            .catch(() => false);
+        if (ok) {
+            audioFileLink = candidate;
+            break;
         }
-    }).catch(() => {})
-
-    // fallback for videos with variable audio quality
-    if (!audio) {
-        audioFileLink = `${video.split('_')[0]}_AUDIO_128.mp4`
-        await fetch(audioFileLink, { method: "HEAD" }).then(r => {
-            if (Number(r.status) === 200) {
-                audio = true
-            }
-        }).catch(() => {})
     }
 
-    if (!audio) return {
+    if (!audioFileLink) return {
         typeId: "redirect",
-        urls: video
+        urls: video,
+        filename: `reddit_${sourceId}.mp4`,
     }
 
     return {
