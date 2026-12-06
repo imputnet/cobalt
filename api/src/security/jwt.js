@@ -19,7 +19,8 @@ const getIPHash = (ip) =>
         makeHmac(ip).slice(0, 8);
 
 const generate = (ip) => {
-    const exp = Math.floor(new Date().getTime() / 1000) + env.jwtLifetime;
+    const lifetime = Number(env.jwtLifetime);
+    const exp = Math.floor(new Date().getTime() / 1000) + lifetime;
 
     const header = toBase64URL(JSON.stringify({
         alg: "HS256",
@@ -36,7 +37,7 @@ const generate = (ip) => {
 
     return {
         token: `${header}.${payload}.${signature}`,
-        exp: env.jwtLifetime - 2,
+        exp: lifetime - 2,
     };
 }
 
@@ -57,6 +58,8 @@ const verify = (jwt, ip) => {
     const data = JSON.parse(fromBase64URL(payload));
 
     return getIPHash(ip) === data.sub
+            && typeof data.exp === "number"
+            && Number.isFinite(data.exp)
             && timestamp <= data.exp;
 }
 

@@ -59,6 +59,8 @@ export const loadEnvs = (env = process.env) => {
         }
     }
 
+    const jwtExpiry = env.JWT_EXPIRY && parseInt(env.JWT_EXPIRY, 10);
+
     return {
         apiURL: env.API_URL || '',
         apiPort: env.API_PORT || 9000,
@@ -101,7 +103,7 @@ export const loadEnvs = (env = process.env) => {
         turnstileSitekey: env.TURNSTILE_SITEKEY,
         turnstileSecret: env.TURNSTILE_SECRET,
         jwtSecret: env.JWT_SECRET,
-        jwtLifetime: env.JWT_EXPIRY || 120,
+        jwtLifetime: Number.isInteger(jwtExpiry) && jwtExpiry > 0 ? jwtExpiry : 120,
 
         sessionEnabled: env.TURNSTILE_SITEKEY
                             && env.TURNSTILE_SECRET
